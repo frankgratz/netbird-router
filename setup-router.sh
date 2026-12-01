@@ -6,24 +6,26 @@
 #  Installiert NetBird aus dem offiziellen Repository, verbindet mit dem Setup-Key aus dem
 #  Zugriffsportal und härtet das System (orientiert an CIS Level 1):
 #    - Firewall: eingehend alles zu, außer über NetBird (dort filtern die NetBird-Policies)
-#    - SSH nur per Schlüssel, kein Root, nur über NetBird erreichbar
+#    - SSH nur per Zertifikat (CA im Zugriffsportal) oder Schlüssel, kein Root, nur über NetBird
 #    - automatische Sicherheits- und NetBird-Updates mit nächtlichem Neustart bei Bedarf
 #    - Kernel-/Netz-Parameter, unnötige Dienste und Kernel-Module aus, auditd, AppArmor
 #
 #  Aufruf (der fertige Befehl steht im Zugriffsportal auf der Kundenseite):
-#    sudo bash setup-router.sh --setup-key <KEY> [--hostname <NAME>] [--ssh-key "<PUBKEY>"]...
+#    sudo bash setup-router.sh --setup-key <KEY> --ssh-ca "<CA-PUBKEY>" [--hostname <NAME>]
 #
 #  Kann gefahrlos erneut ausgeführt werden (z. B. um die Härtung zu aktualisieren); ohne
 #  --setup-key bleibt eine bestehende NetBird-Verbindung unverändert.
 # =====================================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="1.0.0"
+SCRIPT_VERSION="1.1.0"
 MANAGEMENT_URL="https://netbird.systemhaus-cramer.de"
 SETUP_KEY=""
 NB_HOSTNAME=""
 ADMIN_USER="${SUDO_USER:-}"
 SSH_KEYS=()
+SSH_CA=""
+SSH_PRINCIPAL="cramer"
 LOG=/var/log/netbird-router-setup.log
 
 usage() {
@@ -34,7 +36,9 @@ Aufruf: sudo bash setup-router.sh --setup-key <KEY> [Optionen]
   --management-url URL    NetBird-Server (Standard: https://netbird.systemhaus-cramer.de)
   --hostname NAME         Name des Rechners in NetBird und im System, z. B. router-mueller
   --admin-user NAME       Lokaler Admin für SSH (Standard: der Benutzer, der sudo aufruft)
-  --ssh-key "PUBKEY"      Öffentlicher SSH-Schlüssel eines Admins (mehrfach möglich)
+  --ssh-ca "PUBKEY"       Öffentlicher Schlüssel der SSH-CA aus dem Zugriffsportal; Admins melden
+                          sich dann mit kurzlebigen Zertifikaten als Benutzer "cramer" an
+  --ssh-key "PUBKEY"      Zusätzlich ein fester öffentlicher Schlüssel (Notfall, mehrfach möglich)
   -h, --help              Diese Hilfe
 EOF
 }
@@ -46,6 +50,7 @@ while [[ $# -gt 0 ]]; do
     --hostname) NB_HOSTNAME="${2:-}"; shift 2 ;;
     --admin-user) ADMIN_USER="${2:-}"; shift 2 ;;
     --ssh-key) SSH_KEYS+=("${2:-}"); shift 2 ;;
+    --ssh-ca) SSH_CA="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unbekannte Option: $1" >&2; usage; exit 2 ;;
   esac
@@ -76,6 +81,14 @@ for k in "${SSH_KEYS[@]}"; do
   [[ "$k" =~ ^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa|sk-ssh-ed25519@openssh\.com)\ [A-Za-z0-9+/=]+(\ .*)?$ ]] \
     || die "Ungültiger SSH-Schlüssel: ${k:0:40}…"
 done
+
+if [[ -n "$SSH_CA" && ! "$SSH_CA" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+(\ [A-Za-z0-9._@-]+)?$ ]]; then
+  die "Ungültiger --ssh-ca Schlüssel (erwartet: ssh-ed25519 AAAA… name)."
+fi
+if [[ -n "$SSH_CA" && "$ADMIN_USER" != "$SSH_PRINCIPAL" ]]; then
+  warn "Admins melden sich per Zertifikat als \"$SSH_PRINCIPAL\" an, das Skript läuft aber als \"$ADMIN_USER\"."
+  warn "Empfehlung: Bei der Ubuntu-Installation den Benutzer \"$SSH_PRINCIPAL\" anlegen. Zertifikate gelten jetzt für $ADMIN_USER."
+fi
 
 exec > >(tee -a "$LOG") 2>&1
 echo "---- $(date -Is) setup-router.sh $SCRIPT_VERSION ----"
@@ -162,8 +175,24 @@ for k in "${SSH_KEYS[@]}"; do
 done
 chown "$ADMIN_USER:$ADMIN_USER" "$ADMIN_HOME/.ssh/authorized_keys"
 chmod 0600 "$ADMIN_HOME/.ssh/authorized_keys"
+CA_CONF=""
+if [[ -n "$SSH_CA" ]]; then
+  # Zertifikate der Portal-CA mit dem Principal "cramer" dürfen sich als $ADMIN_USER anmelden.
+  echo "$SSH_CA" > /etc/ssh/cramer_user_ca.pub
+  chmod 0644 /etc/ssh/cramer_user_ca.pub
+  install -d -m 0755 /etc/ssh/auth_principals
+  echo "$SSH_PRINCIPAL" > "/etc/ssh/auth_principals/$ADMIN_USER"
+  chmod 0644 "/etc/ssh/auth_principals/$ADMIN_USER"
+  CA_CONF="TrustedUserCAKeys /etc/ssh/cramer_user_ca.pub
+AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u"
+elif [[ -f /etc/ssh/cramer_user_ca.pub ]]; then
+  # Erneuter Lauf ohne --ssh-ca: bestehendes CA-Vertrauen behalten
+  CA_CONF="TrustedUserCAKeys /etc/ssh/cramer_user_ca.pub
+AuthorizedPrincipalsFile /etc/ssh/auth_principals/%u"
+fi
 cat > /etc/ssh/sshd_config.d/10-cramer-hardening.conf <<EOF
 # Verwaltet von setup-router.sh
+$CA_CONF
 PermitRootLogin no
 PasswordAuthentication no
 KbdInteractiveAuthentication no
@@ -188,8 +217,8 @@ cp /etc/issue.net /etc/issue
 sshd -t
 systemctl restart ssh.socket 2>/dev/null || true
 systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true
-if [[ ! -s "$ADMIN_HOME/.ssh/authorized_keys" ]]; then
-  warn "Kein SSH-Schlüssel hinterlegt – SSH-Anmeldung ist damit nicht möglich (nur Konsole)."
+if [[ ! -s "$ADMIN_HOME/.ssh/authorized_keys" && ! -f /etc/ssh/cramer_user_ca.pub ]]; then
+  warn "Weder SSH-CA noch SSH-Schlüssel hinterlegt – SSH-Anmeldung ist damit nicht möglich (nur Konsole)."
 fi
 
 # --- 6. Automatische Updates -------------------------------------------------------------------

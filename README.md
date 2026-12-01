@@ -6,7 +6,7 @@ Es installiert NetBird aus dem offiziellen Repository, verbindet mit einem Setup
 (orientiert an CIS Level 1):
 
 - Firewall (nftables): eingehend alles zu, außer über die NetBird-Schnittstelle
-- SSH nur per Schlüssel, kein Root-Login, nur über NetBird erreichbar
+- SSH nur per kurzlebigem Zertifikat (CA im Zugriffsportal) oder Schlüssel, kein Root-Login, nur über NetBird
 - automatische Sicherheits- und NetBird-Updates mit nächtlichem Neustart bei Bedarf
 - Kernel-/Netzwerkparameter, unnötige Dienste und Kernel-Module deaktiviert, AppArmor, auditd
 
@@ -16,9 +16,9 @@ Den fertigen Befehl (inkl. Prüfsumme und Setup-Key) zeigt das Zugriffsportal au
 Immer eine **versionierte** Adresse (Tag) verwenden und die Prüfsumme prüfen:
 
 ```bash
-curl -fsSLo setup-router.sh https://raw.githubusercontent.com/frankgratz/netbird-router/v1.0.0/setup-router.sh
+curl -fsSLo setup-router.sh https://raw.githubusercontent.com/frankgratz/netbird-router/v1.1.0/setup-router.sh
 echo "<SHA256>  setup-router.sh" | sha256sum -c -
-sudo bash setup-router.sh --setup-key <KEY> --hostname router-<kunde> [--ssh-key "ssh-ed25519 AAAA… name"]
+sudo bash setup-router.sh --setup-key <KEY> --hostname router-<kunde> --ssh-ca "<CA-Schlüssel aus dem Portal>"
 ```
 
 `sudo bash setup-router.sh --help` zeigt alle Optionen. Ohne `--setup-key` erneut ausgeführt, wird nur die
