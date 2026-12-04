@@ -18,7 +18,7 @@
 # =====================================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.2.0"
 MANAGEMENT_URL="https://netbird.systemhaus-cramer.de"
 SETUP_KEY=""
 NB_HOSTNAME=""
@@ -93,6 +93,9 @@ fi
 exec > >(tee -a "$LOG") 2>&1
 echo "---- $(date -Is) setup-router.sh $SCRIPT_VERSION ----"
 export DEBIAN_FRONTEND=noninteractive
+# needrestart nur auflisten: Dienst-Neustarts (z. B. systemd-networkd) mitten in der Einrichtung können hängen.
+# Neue Kernel/Bibliotheken werden mit dem Neustart am Ende aktiv.
+export NEEDRESTART_MODE=l
 APT="apt-get -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -y -q"
 
 # --- 1. System aktualisieren, Pakete -------------------------------------------------------
@@ -214,6 +217,7 @@ Systemhaus Cramer - NetBird Routing-Peer. Zugriff nur fuer autorisierte Administ
 Alle Anmeldungen werden protokolliert.
 EOF
 cp /etc/issue.net /etc/issue
+install -d -m 0755 /run/sshd   # fehlt auf frischen Systemen mit Socket-Aktivierung (Ubuntu 24.04+)
 sshd -t
 systemctl restart ssh.socket 2>/dev/null || true
 systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || true
@@ -354,3 +358,7 @@ else
   warn "$(echo "$MANAGEMENT_URL" | sed -E 's#https://##; s#/.*##') erlaubt, ohne TLS-Inspection? Log: journalctl -u netbird"
 fi
 echo "Protokoll dieser Einrichtung: $LOG"
+if [[ -f /var/run/reboot-required ]]; then
+  printf '\033[1;33mNeustart empfohlen (neuer Kernel bzw. Updates): sudo reboot\033[0m\n'
+  echo "NetBird startet danach automatisch. Ohne manuellen Neustart erfolgt er nachts um 03:30."
+fi

@@ -16,7 +16,7 @@ Den fertigen Befehl (inkl. Prüfsumme und Setup-Key) zeigt das Zugriffsportal au
 Immer eine **versionierte** Adresse (Tag) verwenden und die Prüfsumme prüfen:
 
 ```bash
-curl -fsSLo setup-router.sh https://raw.githubusercontent.com/frankgratz/netbird-router/v1.1.0/setup-router.sh
+curl -fsSLo setup-router.sh https://raw.githubusercontent.com/frankgratz/netbird-router/v1.2.0/setup-router.sh
 echo "<SHA256>  setup-router.sh" | sha256sum -c -
 sudo bash setup-router.sh --setup-key <KEY> --hostname router-<kunde> --ssh-ca "<CA-Schlüssel aus dem Portal>"
 ```
